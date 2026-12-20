@@ -5,9 +5,9 @@ Axhibit A plays video exported from AXIS Camera Station Pro, dewarps fisheye cam
 *Axhibit A is not an Axis product.*
 
 ## Getting started
-1. Run **AxhibitA-1.0.1-portable.exe**. Nothing is installed; no admin rights are needed.
+1. Run **AxhibitA-x.y.z-portable.exe**. Nothing is installed; no admin rights are needed.
    - Windows may show "Windows protected your PC" because the app isn't code-signed yet. Click **More info → Run anyway**.
-   - The single exe unpacks itself to a temporary folder on every start, which takes a few seconds. For instant starts, use **AxhibitA-1.0.1-win-x64.zip** instead: extract it anywhere (e.g. a USB stick) and run **Axhibit A.exe** inside.
+   - The single exe unpacks itself to a temporary folder on every start, which takes a few seconds. For instant starts, use **AxhibitA-x.y.z-win-x64.zip** instead: extract it anywhere (e.g. a USB stick) and run **Axhibit A.exe** inside.
    - You can also drag a folder onto the exe, or use **Open with → Axhibit A** on a recording. If Axhibit is already open, the files open in that window.
 2. Drag an export folder (or individual `.asf`, `.mkv`, `.mp4` files) onto the window, or click **Open export** (top of the left list).
 3. Pick a recording in the left list. Recordings are grouped by camera.

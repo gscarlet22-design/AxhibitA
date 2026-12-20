@@ -4,7 +4,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { MAX_SCAN_DEPTH, SUPPORTED_EXTENSIONS } from '../shared/constants'
 import { keyframeProbeArgs, parseKeyframes } from '../shared/ffmpeg/args'
-import { encoderSmokeTestArgs, parseEncoderList, type H264Encoder } from '../shared/ffmpeg/encoders'
+import { encoderSmokeTestArgs, needsSizeCheck, parseEncoderList, type H264Encoder } from '../shared/ffmpeg/encoders'
 import { deriveRecordingMeta, probeArgs } from '../shared/ffmpeg/probe'
 import type { Recording } from '../shared/types'
 import type { JobContext } from './jobs'
@@ -164,10 +164,26 @@ export function getFfmpegVersion(): string {
   return ffmpegVersion
 }
 
-export async function chooseEncoder(): Promise<H264Encoder> {
+const sizeChecks = new Map<string, Promise<boolean>>()
+
+/** Whether an encoder accepts a frame size (proved with a tiny encode, remembered for the session). */
+function encodesSize(e: H264Encoder, w: number, h: number): Promise<boolean> {
+  const key = `${e} ${w}x${h}`
+  let p = sizeChecks.get(key)
+  if (!p) {
+    p = runCapture(ffmpegPath(), encoderSmokeTestArgs(e, w, h)).then(() => true, () => false)
+    sizeChecks.set(key, p)
+  }
+  return p
+}
+
+/** The preferred working encoder; for very large frames, the first one that accepts that size. */
+export async function chooseEncoder(size?: { w: number; h: number }): Promise<H264Encoder> {
   const { working } = await detectEncoders()
   const override = getStore().get('settings').encoderOverride as H264Encoder | null
-  if (override && working.includes(override)) return override
   if (!working.length) throw new Error('No working H.264 encoder found in FFmpeg on this computer.')
-  return working[0]
+  const order = override && working.includes(override) ? [override, ...working.filter((e) => e !== override)] : working
+  if (!size || !needsSizeCheck(size.w, size.h)) return order[0]
+  for (const e of order) if (await encodesSize(e, size.w, size.h)) return e
+  throw new Error(`No video encoder on this computer can write ${size.w}×${size.h}. Choose a smaller size, or use Current view.`)
 }

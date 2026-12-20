@@ -16,8 +16,13 @@ export function parseEncoderList(out: string): H264Encoder[] {
 }
 
 /** Args for a tiny test encode to prove an encoder actually works on this machine (HW may be listed but absent). */
-export function encoderSmokeTestArgs(enc: H264Encoder): string[] {
-  return ['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=gray:s=320x240:r=15:d=0.4', '-c:v', enc, ...encoderOptions(enc, 320, 240, 15), '-f', 'null', '-']
+export function encoderSmokeTestArgs(enc: H264Encoder, w = 320, h = 240): string[] {
+  return ['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', `color=c=gray:s=${w}x${h}:r=15:d=0.4`, '-c:v', enc, ...encoderOptions(enc, w, h, 15), '-pix_fmt', 'yuv420p', '-f', 'null', '-']
+}
+
+/** H.264 hardware encoders stop at 4096 px a side, so bigger frames need checking before use. */
+export function needsSizeCheck(w: number, h: number): boolean {
+  return w > 4096 || h > 4096 || w * h > 4096 * 2304
 }
 
 export function targetBitrate(w: number, h: number, fps: number): number {

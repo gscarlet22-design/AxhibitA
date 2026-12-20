@@ -12,9 +12,12 @@ export function thumbnailArgs(src: string, out: string, atSec: number, height = 
   return [...BASE, '-n', '-ss', num(Math.max(0, atSec)), '-i', src, '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=-2:${height}:flags=bicubic`, '-q:v', '5', '-f', 'image2', out]
 }
 
-/** Where to grab a thumbnail: a moment in, past any black/blank opening frames, but within short clips. */
-export function thumbnailTime(durationSec: number, startTimeSec = 0): number {
-  return startTimeSec + Math.min(2, Math.max(0, durationSec) * 0.1)
+/**
+ * Where to grab a thumbnail: a moment in, past any black/blank opening frames, but within short clips.
+ * Media time from the start of the recording: FFmpeg's input -ss adds the container's own start time.
+ */
+export function thumbnailTime(durationSec: number): number {
+  return Math.min(2, Math.max(0, durationSec) * 0.1)
 }
 
 /** Lossless remux to a seekable MP4 in the cache (for playback only). */

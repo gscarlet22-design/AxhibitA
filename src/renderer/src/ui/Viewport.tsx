@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ptzToSource, screenRectToSourceBox, sourceBoxOutline } from '@shared/dewarp/boxmap'
+import { MAX_REDACTION_BOXES } from '@shared/constants'
 import { ptzLookAt, ptzRay } from '@shared/dewarp/project'
 import { upsertKeyframe, evalBox, activeRedactions } from '@shared/tracks'
 import type { Box, PtzState, Recording, RedactionTrack } from '@shared/types'
@@ -67,6 +68,14 @@ export function Viewport() {
     return liveNormal
   }
 
+  /** The same for a fisheye view path: continue from the PTZ view on screen and pause following. */
+  const takeOverPtz = (): PtzState => {
+    if (!rec || !per) return { panDeg: 0, tiltDeg: 0, hfovDeg: 80 }
+    const shown = player.effectiveView(rec.id, player.currentMediaTime())
+    if (shown !== per.view) s.updatePer(rec.id, (x) => ({ ...x, followPath: false, view: { ...x.view, ptz: { ...shown.ptz } } }))
+    return shown.ptz
+  }
+
   const local = (e: React.MouseEvent | React.WheelEvent) => {
     const r = hostRef.current!.getBoundingClientRect()
     return { x: e.clientX - r.left, y: e.clientY - r.top }
@@ -94,7 +103,12 @@ export function Viewport() {
     return t && rec ? ptzToSource(p.x, p.y, t.vp, t.ptz, player.calibFor(rec)) : null
   }
   const addRedaction = (b: Box) => {
-    if (!rec) return
+    if (!rec || !per) return
+    if (per.redactions.length >= MAX_REDACTION_BOXES) {
+      s.toast({ kind: 'error', text: `A recording can have at most ${MAX_REDACTION_BOXES} redaction boxes.`, detail: 'Delete a box you no longer need, or use "Hide: Everything else" to keep only a few areas visible.' })
+      useApp.setState({ tool: 'none' })
+      return
+    }
     const id = `r${Date.now().toString(36)}`
     const t = player.currentMediaTime()
     s.updatePer(rec.id, (x) => ({ ...x, redactions: [...x.redactions, { id, style: 'pixelate', enabled: true, range: 'from', keyframes: [{ tSec: t, value: b }] }] }))
@@ -139,6 +153,7 @@ export function Viewport() {
       const cy = before.y - (p.y - vp.h / 2) / m2.scale
       updateView((x) => ({ ...x, view: { ...x.view, normal: clampNormal(zoom, cx / rec.video!.width, cy / rec.video!.height) } }))
     } else if (per.view.mode === 'ptz') {
+      takeOverPtz()
       updateView((x) => ({ ...x, view: { ...x.view, ptz: player.clampPtzFor(rec, { ...x.view.ptz, hfovDeg: x.view.ptz.hfovDeg / f }) } }))
     } else if (per.view.mode === 'quad') {
       const qi = quadIndex(p.x, p.y)
@@ -207,7 +222,10 @@ export function Viewport() {
         return
       }
     }
-    if (per.view.mode === 'ptz') drag.current = { kind: 'ptz', x: p.x, y: p.y, pan: per.view.ptz.panDeg, tilt: per.view.ptz.tiltDeg, quad: -1 }
+    if (per.view.mode === 'ptz') {
+      const ptz = takeOverPtz()
+      drag.current = { kind: 'ptz', x: p.x, y: p.y, pan: ptz.panDeg, tilt: ptz.tiltDeg, quad: -1 }
+    }
     else if (per.view.mode === 'quad') {
       const qi = quadIndex(p.x, p.y)
       if (qi >= 0) drag.current = { kind: 'ptz', x: p.x, y: p.y, pan: per.view.quad[qi].panDeg, tilt: per.view.quad[qi].tiltDeg, quad: qi }
@@ -330,7 +348,7 @@ export function Viewport() {
     if (per.view.mode === 'ptz') {
       const u = (p.x / vp.w) * 2 - 1
       const v = (p.y / vp.h) * 2 - 1
-      const d = ptzRay(u, v, vp.w / vp.h, per.view.ptz)
+      const d = ptzRay(u, v, vp.w / vp.h, takeOverPtz())
       updateView((x) => ({ ...x, view: { ...x.view, ptz: player.clampPtzFor(rec, ptzLookAt(d, x.view.ptz.hfovDeg)) } }))
     }
   }

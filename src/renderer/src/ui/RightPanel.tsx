@@ -154,7 +154,7 @@ function ViewTab({ rec }: { rec: Recording }) {
             ) : (
               <button className="btn-rec w-full bg-evid-bad text-white hover:bg-[#e04459]" onClick={() => { player.pause(); useApp.setState({}) }}><span aria-hidden="true" className="w-2 h-2 rounded-[2px] bg-white" />Stop recording</button>
             )}
-            <button className="btn-xs" onClick={() => s.updatePer(rec.id, (x) => ({ ...x, viewPath: upsertKeyframe(x.viewPath, player.currentMediaTime(), { ...x.view.ptz }) }))}><IconDiamond size={11} className="text-path-view" />Add keyframe <Kbd>K</Kbd></button>
+            <button className="btn-xs" onClick={() => addPtzKeyframe(rec)}><IconDiamond size={11} className="text-path-view" />Add keyframe <Kbd>K</Kbd></button>
             {per.viewPath.length > 0 && <button className="btn-xs" onClick={() => s.updatePer(rec.id, (x) => ({ ...x, viewPath: removeKeyframeNear(x.viewPath, player.currentMediaTime(), 0.25) }))}>Remove here</button>}
             {per.viewPath.length > 0 && <button className="btn-xs" onClick={() => s.updatePer(rec.id, (x) => ({ ...x, viewPath: [] }))}>Clear</button>}
           </div>
@@ -163,6 +163,12 @@ function ViewTab({ rec }: { rec: Recording }) {
               <input type="checkbox" className="accent-amber-500" checked={per.followPath} onChange={(e) => s.updatePer(rec.id, (x) => ({ ...x, followPath: e.target.checked }))} />
               Follow path during playback · {per.viewPath.length} keyframes
             </label>
+          )}
+          {per.viewPath.length > 1 && !per.followPath && !recording && (
+            <div className="text-[11px] text-ink-400">
+              Paused because you moved the view.{' '}
+              <button className="text-path-view hover:underline" onClick={() => s.updatePer(rec.id, (x) => ({ ...x, followPath: true }))}>Resume path</button>
+            </div>
           )}
         </Section>
       )}
@@ -177,6 +183,13 @@ function ViewTab({ rec }: { rec: Recording }) {
       {(!per.fisheye || per.view.mode === 'normal') && <ZoomPathSection rec={rec} />}
     </>
   )
+}
+
+/** Keyframe the PTZ view path at the current time with the view on screen. */
+export function addPtzKeyframe(rec: Recording) {
+  const t = player.currentMediaTime()
+  const { ptz } = player.effectiveView(rec.id, t)
+  useApp.getState().updatePer(rec.id, (x) => ({ ...x, viewPath: upsertKeyframe(x.viewPath, t, { ...ptz }), followPath: true }))
 }
 
 /** Keyframe the zoom path at the current time with what the frame guide shows. */

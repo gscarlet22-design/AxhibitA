@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { canPackYuvOutput, fastTrimArgs, frameBytes, keyframeAtOrBefore, parseKeyframes, parseProgress, remuxArgsFor, renderDecodeArgs, renderEncodeArgs, thumbnailArgs, thumbnailTime, yuvTransportFor } from '@shared/ffmpeg/args'
-import { encoderOptions, parseEncoderList } from '@shared/ffmpeg/encoders'
+import { encoderOptions, encoderSmokeTestArgs, needsSizeCheck, parseEncoderList } from '@shared/ffmpeg/encoders'
 import { sanitizeStem, uniqueStem } from '@shared/files'
 import { buildManifest } from '@shared/manifest/build'
 import type { MediaInfo } from '@shared/types'
@@ -66,11 +66,10 @@ describe('ffmpeg args', () => {
     expect(a.at(-1)).toBe('C:\\cache\\t.part.jpg')
     expect(a.join(' ')).toContain('-frames:v 1')
   })
-  it('picks a thumbnail moment inside short clips and offsets by the container start', () => {
+  it('picks a thumbnail moment inside short clips', () => {
     expect(thumbnailTime(60)).toBe(2)
     expect(thumbnailTime(5)).toBe(0.5)
     expect(thumbnailTime(0)).toBe(0)
-    expect(thumbnailTime(60, 1.5)).toBe(3.5)
   })
   it('parses progress', () => {
     expect(parseProgress('frame=10\nout_time_us=2500000\nprogress=continue')).toBe(2.5)
@@ -81,6 +80,12 @@ describe('encoders', () => {
   it('lists available H.264 encoders in priority order', () => {
     const out = ` V....D h264_mf              H264 via MediaFoundation\n V....D libopenh264 OpenH264\n V....D h264_nvenc NVIDIA\n A....D aac AAC`
     expect(parseEncoderList(out)).toEqual(['h264_nvenc', 'h264_mf', 'libopenh264'])
+  })
+  it('checks an encoder against frames too big for H.264 hardware', () => {
+    expect(needsSizeCheck(3840, 2160)).toBe(false)
+    expect(needsSizeCheck(2880, 2880)).toBe(false)
+    expect(needsSizeCheck(5120, 2560)).toBe(true)
+    expect(encoderSmokeTestArgs('h264_nvenc', 5120, 2560).join(' ')).toContain('s=5120x2560')
   })
   it('gives every encoder a GOP setting', () => {
     for (const e of ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_mf', 'libx264', 'libopenh264'] as const) {

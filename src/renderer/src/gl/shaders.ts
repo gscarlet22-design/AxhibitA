@@ -1,3 +1,5 @@
+import { MAX_REDACTION_BOXES } from '@shared/constants'
+
 /**
  * GLSL ES 3.00 shaders. The dewarp math mirrors src/shared/dewarp/project.ts exactly — keep them in sync.
  */
@@ -9,7 +11,7 @@ void main() {
   gl_Position = vec4(aPos, 0.0, 1.0);
 }`
 
-export const MAX_BOXES = 16
+export const MAX_BOXES = MAX_REDACTION_BOXES
 
 export const FRAG = `#version 300 es
 precision highp float;

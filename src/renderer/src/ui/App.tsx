@@ -1,11 +1,10 @@
 import { useEffect } from 'react'
-import { upsertKeyframe } from '@shared/tracks'
 import { DEFAULT_SETTINGS_RENDERER } from '../state/defaults'
 import { player } from '../player/player'
 import { perFor, useApp } from '../state/store'
 import { ExportDialog } from './ExportDialog'
 import { IconGrid, IconHelp, IconLock, IconSliders, IconSquare, IconX } from './Icons'
-import { addZoomKeyframe, RightPanel, setMode } from './RightPanel'
+import { addPtzKeyframe, addZoomKeyframe, RightPanel, setMode } from './RightPanel'
 import { Sidebar, startGrid } from './Sidebar'
 import { setIn, setOut, takeSnapshot, Transport } from './Transport'
 import { openPathsInto, Viewport } from './Viewport'
@@ -77,7 +76,7 @@ export function App() {
       else if ((k === 'b' || k === 'B') && single) useApp.setState({ rightTab: 'redact', tool: st.tool === 'redact-draw' ? 'none' : 'redact-draw' })
       else if ((k === 'k' || k === 'K') && rec && single) {
         const per = perFor(rec.id)
-        if (per.fisheye && per.view.mode === 'ptz') st.updatePer(rec.id, (x) => ({ ...x, viewPath: upsertKeyframe(x.viewPath, player.currentMediaTime(), { ...x.view.ptz }) }))
+        if (per.fisheye && per.view.mode === 'ptz') addPtzKeyframe(rec)
         else if (!per.fisheye || per.view.mode === 'normal') addZoomKeyframe(rec)
       } else if ((k === 'z' || k === 'Z') && rec && single && !e.ctrlKey) {
         const per = perFor(rec.id)

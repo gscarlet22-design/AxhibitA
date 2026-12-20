@@ -3,7 +3,7 @@ import { sampleTimes } from '@shared/export/footprint'
 import { even, keyframeAtOrBefore } from '@shared/ffmpeg/args'
 import type { ExportRequest, ExportResult, ExportView } from '@shared/ipc'
 import { formatElapsed, formatWallClock, wallClockAt } from '@shared/time'
-import { maxUpscale } from '@shared/zoom'
+import { fitVisible, maxUpscale } from '@shared/zoom'
 import { player } from '../player/player'
 import { perFor, useApp, waitJob } from '../state/store'
 import { normalOutSize } from './Transport'
@@ -20,7 +20,9 @@ export function ExportDialog() {
   const per = perFor(rec.id)
   const v = rec.video!
   const dewarped = per.fisheye && per.view.mode !== 'normal'
-  const zoomed = !dewarped && per.view.normal.zoom > 1.001
+  // "Current view" is what's on screen, including a view/zoom path being followed
+  const shown = player.shownView(rec.id, player.currentMediaTime())
+  const zoomed = !dewarped && shown.normal.zoom > 1.001
   const hasPath = per.fisheye && per.view.mode === 'ptz' && per.viewPath.length >= 2
   const zoomPath = (!per.fisheye || per.view.mode === 'normal') && per.zoomPath && per.zoomPath.keyframes.length >= 2 ? per.zoomPath : null
   const zoomSize = (h: number): [number, number] => [even(h * (zoomPath?.aspect ?? 16 / 9)), h]
@@ -55,7 +57,7 @@ export function ExportDialog() {
     if (choice === 'original') setSize([v.width, v.height])
     else if (choice === 'path') setSize([1920, 1080])
     else if (choice === 'zoompath') setSize(zoomSize(1080))
-    else if (!dewarped) setSize(normalOutSize(v.width, v.height, per.view.normal.zoom))
+    else if (!dewarped) setSize(normalOutSize(v.width, v.height, shown.normal.zoom))
     else if (per.view.mode === 'pano') setSize([3840, 1080])
     else if (per.view.mode === 'dualpano') setSize([1920, 1440])
     else setSize([1920, 1080])
@@ -95,9 +97,9 @@ export function ExportDialog() {
     if (choice === 'original') view = { kind: 'original' }
     else if (choice === 'path') view = { kind: 'view-path', keyframes: per.viewPath, calib: calib! }
     else if (choice === 'zoompath' && zoomPath) view = { kind: 'zoom-path', path: zoomPath }
-    else view = { kind: 'current', view: dewarped ? per.view : { ...per.view, mode: 'normal' }, calib }
+    else view = { kind: 'current', view: shown, calib }
     const viewForExport: ExportView = view.kind === 'current' && view.view.mode === 'normal'
-      ? { ...view, view: { ...view.view, normal: { ...view.view.normal, zoom: zoomFor(size) } } }
+      ? { ...view, view: { ...view.view, normal: fitVisible(shown.normal, v.width, v.height, player.cssViewport(), size[0], size[1]) } }
       : view
     const req: ExportRequest = {
       recordingId: rec.id,
@@ -124,15 +126,6 @@ export function ExportDialog() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
-  }
-
-  /** Normal-view zoom that reproduces the on-screen framing at the chosen output size. */
-  const zoomFor = ([w, h]: [number, number]) => {
-    const vp = player.cssViewport()
-    const screenScale = Math.min(vp.w / v.width, vp.h / v.height) * per.view.normal.zoom
-    const visW = vp.w / screenScale
-    const fit = Math.min(w / v.width, h / v.height)
-    return w / visW / fit
   }
 
   const close = () => !running && useApp.setState({ exportOpen: false })
@@ -168,7 +161,7 @@ export function ExportDialog() {
             <Row label="Picture">
               <div className="flex flex-col gap-1.5">
                 <Radio checked={choice === 'original'} onChange={() => setChoice('original')} label="Original frame" sub={`${v.width}×${v.height}, as recorded`} />
-                <Radio checked={choice === 'current'} onChange={() => setChoice('current')} label="Current view" sub={dewarped ? `Dewarped ${labelFor(per.view.mode)}` : zoomed ? `Zoomed region (${per.view.normal.zoom.toFixed(1)}×)` : 'Same as original'} />
+                <Radio checked={choice === 'current'} onChange={() => setChoice('current')} label="Current view" sub={dewarped ? `Dewarped ${labelFor(per.view.mode)}` : zoomed ? `Zoomed region (${shown.normal.zoom.toFixed(1)}×)` : 'Same as original'} />
                 {hasPath && <Radio checked={choice === 'path'} onChange={() => setChoice('path')} label="Follow view path" sub={`Animated PTZ, ${per.viewPath.length} keyframes`} />}
                 {zoomPath && <Radio checked={choice === 'zoompath'} onChange={() => setChoice('zoompath')} label="Follow zoom path" sub={`Pans and zooms with the path, ${zoomPath.keyframes.length} keyframes`} />}
               </div>

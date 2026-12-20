@@ -284,6 +284,21 @@ Garrett noticed exports after edits felt slow. Measured: 10 s of 4K with one blu
 - [x] **Bug found on the way:** an empty message on the export port crashed the main process (a "JavaScript error in the main process" dialog). Both port handlers now ignore malformed messages, and the renderer no longer transfers buffers, which `MessagePortMain` can't receive.
 - [ ] **Still slow:** at 4K the remaining cost is Electron copying 12 MB per frame each way between the main and render processes. Going further would need shared memory (a native addon); not worth it yet.
 
+## 3e. Audit and fixes (2026-12-19, released as 1.1.3)
+
+A review plus a probe of failure modes in the real app. Each item was reproduced before it was fixed.
+
+- [x] **Redaction limit.** Only the first 16 active boxes were drawn; the rest were left visible while the manifest listed them all. The limit is now 64 (`MAX_REDACTION_BOXES`), drawing more is refused in the UI, and exports with more fail instead of skipping any. **Affects 1.0 to 1.1.2.**
+- [x] **Exports could hang forever** when the encoder died, with a main-process error dialog. Every wait in `renderPipeline` now ends through `fail()`. Cancel takes about 1 s (was up to 30 s) and waits for the encoder to exit, so the partial file is deleted.
+- [x] **Frames wider than 4096 px** (5120×2560 cameras) always failed on NVENC/QSV/openh264. `chooseEncoder({w,h})` now proves an encoder at that size and falls back (Media Foundation here).
+- [x] **Container start time counted twice** (`-ss` already includes it). Only 6 ms on the real samples, but a larger offset exported the wrong moment and shifted redactions.
+- [x] **Snapshots and "Current view" exports** used the stored view, not the one on screen, while a view or zoom path was followed; snapshot manifests then recorded the wrong view, and a slightly late time if playing. Square frames in a wide window also got borders. See `shownView` and `fitVisible`.
+- [x] **PTZ controls were dead** while a view path was followed, so a third keyframe couldn't be framed. Dragging now takes over, with Resume path, as for zoom paths.
+- [x] Synced tiles kept playing unseen after leaving the synced view. Closing the window mid-export left the app running invisibly; it now asks, then cancels.
+- [ ] Electron 44.9.0 has a certificate advisory (GHSA-jr5w-w6x2-84p9). The app makes no network requests, so it isn't exposed; update to 44.13+ with the next release.
+- [ ] No warning when closing with unsaved redactions or paths; they are lost.
+- [ ] Projects match recordings by file name only, so two exports with the same file name in different folders share edits.
+
 ## 4. UI refresh (done 2026-10-20, version 1.1.0)
 
 Garrett picked direction A ("Studio") from the design mockups: same dark palette and amber accent, softer and more modern.

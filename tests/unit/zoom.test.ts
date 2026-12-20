@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { entryFromState, stateFromEntry } from '@shared/project'
-import { clampWindow, evalZoom, maxUpscale, normalFromWindow, simplifyZoomPath, spliceKeyframes, windowForBox, windowFromNormal, windowRect } from '@shared/zoom'
+import { clampWindow, evalZoom, fitVisible, maxUpscale, normalFromWindow, simplifyZoomPath, spliceKeyframes, visibleRegion, windowForBox, windowFromNormal, windowRect } from '@shared/zoom'
 import type { Keyframe, ZoomPath, ZoomWindow } from '@shared/types'
 
 const W = 5120
@@ -132,5 +132,27 @@ describe('saved projects', () => {
   })
   it('skips recordings with nothing to save', () => {
     expect(entryFromState({ redactions: [], viewPath: [], zoomPath: { aspect: A, keyframes: [] }, redactOutside: null, inSec: null, outSec: null })).toBeNull()
+  })
+})
+
+describe('what the raw view shows, for "Current view" exports and snapshots', () => {
+  it('keeps a whole square frame whole in a wide window (no borders in the output)', () => {
+    // 2880×2880 fisheye letterboxed left and right in an 820×650 viewport
+    const n = { zoom: 1, centerX: 0.5, centerY: 0.5 }
+    expect(visibleRegion(n, 2880, 2880, { w: 820, h: 650 })).toEqual({ x: 0, y: 0, w: 2880, h: 2880 })
+    expect(fitVisible(n, 2880, 2880, { w: 820, h: 650 }, 2880, 2880)).toEqual({ zoom: 1, centerX: 0.5, centerY: 0.5 })
+  })
+  it('shows the same region at the output size when zoomed in', () => {
+    const n = { zoom: 4, centerX: 0.25, centerY: 0.25 }
+    const r = visibleRegion(n, 3840, 2160, { w: 1280, h: 720 })
+    expect(r).toEqual({ x: 480, y: 270, w: 960, h: 540 })
+    const o = fitVisible(n, 3840, 2160, { w: 1280, h: 720 }, 1920, 1080)
+    expect(o.zoom).toBeCloseTo(4)
+    expect(o.centerX).toBeCloseTo(0.25)
+  })
+  it('never reaches outside the frame near an edge', () => {
+    const r = visibleRegion({ zoom: 1.2, centerX: 0.1, centerY: 0.9 }, 2880, 2880, { w: 1400, h: 650 })
+    expect(r.x).toBeGreaterThanOrEqual(0)
+    expect(r.y + r.h).toBeLessThanOrEqual(2880)
   })
 })

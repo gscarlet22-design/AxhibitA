@@ -11,7 +11,7 @@ export interface JobContext {
   onCancel(fn: () => void): void
 }
 
-const jobs = new Map<string, AbortController>()
+const jobs = new Map<string, { label: string; ac: AbortController }>()
 
 function broadcast(e: JobEvent) {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC.jobEvent, e)
@@ -21,7 +21,7 @@ function broadcast(e: JobEvent) {
 export function startJob<T>(label: string, fn: (ctx: JobContext) => Promise<T>): string {
   const id = randomUUID()
   const ac = new AbortController()
-  jobs.set(id, ac)
+  jobs.set(id, { label, ac })
   let lastSent = 0
   const ctx: JobContext = {
     id,
@@ -55,9 +55,16 @@ export function startJob<T>(label: string, fn: (ctx: JobContext) => Promise<T>):
 }
 
 export function cancelJob(id: string): void {
-  jobs.get(id)?.abort()
+  jobs.get(id)?.ac.abort()
 }
 
-export function cancelAll(): void {
-  for (const ac of jobs.values()) ac.abort()
+/** Cancel everything and wait (briefly) for jobs to clean up after themselves, e.g. delete partial files. */
+export async function cancelAll(maxWaitMs = 6000): Promise<void> {
+  for (const j of jobs.values()) j.ac.abort()
+  const until = Date.now() + maxWaitMs
+  while (jobs.size && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+}
+
+export function isRunning(label: string): boolean {
+  return [...jobs.values()].some((j) => j.label === label)
 }

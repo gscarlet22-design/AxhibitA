@@ -7,7 +7,7 @@ import { clampPtz, defaultCalibration } from '@shared/dewarp/views'
 import { driftCorrection, mediaTimeAt, timelineSpan, type SyncSource } from '@shared/sync'
 import { activeRedactions, evalBox, evalPtz, simplifyBoxPath, sortKeyframes } from '@shared/tracks'
 import type { Box, Calibration, Keyframe, NormalState, PtzState, Recording, RedactionTrack, ViewState, ZoomWindow } from '@shared/types'
-import { evalZoom, normalFromWindow, simplifyZoomPath, spliceKeyframes, windowFromNormal } from '@shared/zoom'
+import { evalZoom, fitVisible, normalFromWindow, simplifyZoomPath, spliceKeyframes, windowFromNormal } from '@shared/zoom'
 import { drawView } from '../gl/compose'
 import { GLRenderer, type Viewport } from '../gl/renderer'
 import { cameraKey, perFor, useApp, waitJob } from '../state/store'
@@ -119,10 +119,8 @@ export class Player {
       useApp.setState({ duration: this.single.duration || 0 })
       this.dirty = true
     })
-    this.single.addEventListener('ended', () => {
-      useApp.setState({ playing: false })
-      this.finishRedactFollow()
-    })
+    // pause() also saves any path or redaction being recorded when the clip runs out
+    this.single.addEventListener('ended', () => this.pause())
     for (const ev of ['seeked', 'loadeddata', 'canplay']) this.single.addEventListener(ev, () => (this.dirty = true))
     this.watchFrames(this.single)
     this.ro = new ResizeObserver(() => this.resize())
@@ -175,6 +173,11 @@ export class Player {
   // ---------- single mode ----------
 
   async load(r: Recording | undefined) {
+    // coming back from the synced view: its videos would otherwise keep playing unseen
+    if (this.tiles.some((t) => !t.video.paused)) {
+      for (const t of this.tiles) t.video.pause()
+      useApp.setState({ playing: false })
+    }
     this.recordingPath = null
     this.recordingZoom = null
     this.finishRedactFollow()
@@ -689,10 +692,23 @@ export class Player {
     return { ...base, cxPx: res.cx / f.scale, cyPx: res.cy / f.scale, radiusPx: res.r / f.scale }
   }
 
-  /** Render the current view of the single recording at a given output size and return PNG bytes. */
-  async snapshot(r: Recording, outW: number, outH: number): Promise<Uint8Array> {
+  /** What's on screen for the single recording at time t, with view/zoom paths applied. */
+  shownView(id: string, t: number): ViewState {
+    const per = perFor(id)
+    return per.fisheye && per.view.mode !== 'normal' ? this.effectiveView(id, t) : { ...per.view, mode: 'normal', normal: this.rawNormal(id, t) }
+  }
+
+  /**
+   * Render what's on screen at a given output size. Returns the PNG with the exact time and view it shows,
+   * taken before encoding: while playing, the clock moves on before the PNG is ready.
+   */
+  async snapshot(r: Recording, sizeFor: (view: ViewState) => [number, number]): Promise<{ png: Uint8Array; w: number; h: number; tSec: number; view: ViewState }> {
     const v = this.single
     if (!r.video || v.readyState < 2) throw new Error('No frame to capture yet')
+    const t = v.currentTime
+    const view = this.shownView(r.id, t)
+    const [outW, outH] = sizeFor(view)
+    const snapView: ViewState = view.mode === 'normal' ? { ...view, normal: fitVisible(view.normal, r.video.width, r.video.height, this.cssViewport(), outW, outH) } : view
     const c = document.createElement('canvas')
     c.width = outW
     c.height = outH
@@ -701,12 +717,9 @@ export class Player {
       g.uploadVideo(v, r.video.width, r.video.height)
       g.clear()
       const per = perFor(r.id)
-      const t = v.currentTime
-      const view = per.fisheye && per.view.mode !== 'normal' ? this.effectiveView(r.id, t) : { ...per.view, mode: 'normal' as const, normal: this.rawNormal(r.id, t) }
-      const snapView: ViewState = view.mode === 'normal' ? snapNormal(view, r.video.width, r.video.height, outW, outH, this.cssViewport()) : view
       drawView(g, { srcW: r.video.width, srcH: r.video.height, view: snapView, calib: this.calibFor(r), boxes: this.boxesAt(r.id, per.redactions, t), redactOutside: per.redactOutside }, { x: 0, y: 0, w: outW, h: outH })
       const blob: Blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('PNG encode failed'))), 'image/png'))
-      return new Uint8Array(await blob.arrayBuffer())
+      return { png: new Uint8Array(await blob.arrayBuffer()), w: outW, h: outH, tSec: t, view: snapView }
     } finally {
       g.dispose()
     }
@@ -716,28 +729,6 @@ export class Player {
     const c = this.calibFor(r)
     return clampPtz(p, c.mount, c.fovDeg)
   }
-}
-
-/**
- * The on-screen normal view (fit to the viewport) re-expressed for an output of a different aspect:
- * keep the same visible source region.
- */
-export function snapNormal(view: ViewState, srcW: number, srcH: number, outW: number, outH: number, screen: Viewport): ViewState {
-  const fitScreen = Math.min(screen.w / srcW, screen.h / srcH) * view.normal.zoom
-  const visW = screen.w / fitScreen
-  const fitOut = Math.min(outW / srcW, outH / srcH)
-  const zoom = outW / visW / fitOut
-  return { ...view, normal: { ...view.normal, zoom } }
-}
-
-/** Visible source region of the normal view on screen (clamped to the frame). */
-export function visibleRegion(view: ViewState, srcW: number, srcH: number, screen: Viewport) {
-  const scale = Math.min(screen.w / srcW, screen.h / srcH) * view.normal.zoom
-  const w = Math.min(srcW, screen.w / scale)
-  const h = Math.min(srcH, screen.h / scale)
-  const cx = view.normal.centerX * srcW
-  const cy = view.normal.centerY * srcH
-  return { x: Math.max(0, cx - w / 2), y: Math.max(0, cy - h / 2), w, h }
 }
 
 export const player = new Player()

@@ -8,7 +8,7 @@ import { APP_NAME, PROJECT_SCHEMA } from '../shared/constants'
 import { sanitizeStem, uniqueStem } from '../shared/files'
 import { IPC, type AppInfo, type ExportRequest, type ProjectFile, type SnapshotRequest, type StoreShape } from '../shared/ipc'
 import { configureRenderWindow, exportClip, exportSnapshot } from './exporter'
-import { cancelAll, cancelJob, startJob } from './jobs'
+import { cancelAll, cancelJob, isRunning, startJob } from './jobs'
 import { detectEncoders, getFfmpegVersion, keyframes, openPaths, sha256File } from './library'
 import { log } from './log'
 import { handleMediaProtocol, prepareMedia, registerSchemePrivileges, thumbnail } from './media'
@@ -85,8 +85,18 @@ function createWindow() {
     pendingOpen.length = 0
     if (p.length) mainWindow?.webContents.send(IPC.openPathsPush, p)
   })
+  mainWindow.on('close', (e) => {
+    if (!isRunning('export')) return
+    const choice = dialog.showMessageBoxSync(mainWindow!, {
+      type: 'warning', title: APP_NAME, message: 'An export is still running.', detail: 'Closing now cancels it. The unfinished clip is deleted.',
+      buttons: ['Keep exporting', 'Cancel export and close'], defaultId: 0, cancelId: 0, noLink: true
+    })
+    if (choice === 0) e.preventDefault()
+  })
   mainWindow.on('closed', () => {
     mainWindow = null
+    // the hidden export window would otherwise keep the app running with nothing on screen
+    void cancelAll().then(() => app.quit())
   })
 }
 
@@ -194,6 +204,5 @@ app.on('open-file', (e, p) => {
 })
 
 app.on('window-all-closed', () => {
-  cancelAll()
-  app.quit()
+  void cancelAll().then(() => app.quit())
 })

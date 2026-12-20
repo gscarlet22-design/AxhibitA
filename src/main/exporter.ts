@@ -4,6 +4,7 @@ import { rename, rm, stat, writeFile } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { canPackYuvOutput, even, fastTrimArgs, frameBytes as rawFrameBytes, keyframeAtOrBefore, renderDecodeArgs, renderEncodeArgs, yuvTransportFor } from '../shared/ffmpeg/args'
+import { MAX_REDACTION_BOXES } from '../shared/constants'
 import { sanitizeStem, uniqueStem } from '../shared/files'
 import type { ExportRequest, ExportResult, RenderSpec, SnapshotRequest } from '../shared/ipc'
 import { planFromFootprint, sampleTimes, viewFootprint } from '../shared/export/footprint'
@@ -29,9 +30,18 @@ function osUser(): string {
   }
 }
 
+/** Output names being written right now, so two exports started together can't pick the same one. */
+const reserved = new Set<string>()
+
 function resolveOutput(dir: string, stem: string, ext: string): { out: string; manifest: string } {
-  const s = uniqueStem(sanitizeStem(stem), [ext, ext + MANIFEST_SUFFIX, '.partial' + ext], (f) => existsSync(join(dir, f)))
+  const s = uniqueStem(sanitizeStem(stem), [ext, ext + MANIFEST_SUFFIX, '.partial' + ext], (f) => existsSync(join(dir, f)) || reserved.has(join(dir, f).toLowerCase()))
   return { out: join(dir, s + ext), manifest: join(dir, s + ext + MANIFEST_SUFFIX) }
+}
+
+/** The renderer can only draw so many boxes: refuse rather than leave one silently unredacted. */
+function assertBoxLimit(req: { redactions: ExportRequest['redactions'] }) {
+  const n = req.redactions.filter((r) => r.enabled && r.keyframes.length).length
+  if (n > MAX_REDACTION_BOXES) throw new Error(`This recording has ${n} redaction boxes; at most ${MAX_REDACTION_BOXES} can be applied. Nothing was exported.`)
 }
 
 /** Guard: outputs must never land on top of a source file. */
@@ -83,6 +93,7 @@ export function canFastTrim(req: ExportRequest): boolean {
 }
 
 export async function exportClip(req: ExportRequest, ctx: JobContext): Promise<ExportResult> {
+  assertBoxLimit(req)
   const src = getRecording(req.recordingId)
   if (!src.video) throw new Error('No video stream')
   if (!(req.outSec > req.inSec)) throw new Error('Out point must be after in point')
@@ -92,6 +103,16 @@ export async function exportClip(req: ExportRequest, ctx: JobContext): Promise<E
   }
   const { out, manifest } = resolveOutput(req.outputDir, req.fileStem, '.mp4')
   assertNotSource(out, src.path)
+  reserved.add(out.toLowerCase())
+  try {
+    return await exportTo(req, ctx, src, out, manifest)
+  } finally {
+    reserved.delete(out.toLowerCase())
+  }
+}
+
+async function exportTo(req: ExportRequest, ctx: JobContext, src: MediaInfo & { id: string }, out: string, manifest: string): Promise<ExportResult> {
+  if (!src.video) throw new Error('No video stream')
   // Encode into a temporary name so an interrupted export never leaves a plausible-looking clip behind.
   const partial = out.replace(/\.mp4$/, '.partial.mp4')
 
@@ -110,15 +131,15 @@ export async function exportClip(req: ExportRequest, ctx: JobContext): Promise<E
     if (canFastTrim(req)) {
       const keys = await keyframes(src.id)
       actualIn = keyframeAtOrBefore(keys, req.inSec)
-      const args = fastTrimArgs({ src: src.path, out: partial, inSec: actualIn + src.startTimeSec, durSec: req.outSec - actualIn, includeAudio: req.includeAudio && !!src.audio })
+      const args = fastTrimArgs({ src: src.path, out: partial, inSec: actualIn, durSec: req.outSec - actualIn, includeAudio: req.includeAudio && !!src.audio })
       argsLog.push(args)
       ctx.progress(0.02, 'Copying')
       await runFfmpegWithProgress(args, req.outSec - actualIn, ctx)
     } else {
-      const enc = await chooseEncoder()
-      encoderName = enc
       outW = even(req.outW)
       outH = even(req.outH)
+      const enc = await chooseEncoder({ w: outW, h: outH })
+      encoderName = enc
       const { decodeArgs, encodeArgs } = await renderPipeline(req, src, enc, fps, partial, ctx)
       argsLog.push(decodeArgs, encodeArgs)
       ops.push({ type: 'encode', videoCodec: 'h264', encoder: enc, normalizedFps: fps, audio: req.includeAudio && src.audio ? 'aac 128k' : null })
@@ -209,14 +230,14 @@ async function renderPipeline(req: ExportRequest, src: MediaInfo, enc: Parameter
   const inFmt = legacy ? 'rgba' : yuv.pixFmt
   const outFmt = !legacy && canPackYuvOutput(outW, outH) ? 'yuv420p' : 'rgba'
   const vf: string[] = []
-  const decodeBase = renderDecodeArgs({ src: src.path, inSec: req.inSec + src.startTimeSec, durSec: dur, fps, pixFmt: inFmt })
+  const decodeBase = renderDecodeArgs({ src: src.path, inSec: req.inSec, durSec: dur, fps, pixFmt: inFmt })
   // insert crop + scale ahead of the fps/format filters when we decode a sub-region or downscale
   const vfIndex = decodeBase.indexOf('-vf') + 1
   if (plan.rect.x !== 0 || plan.rect.y !== 0 || plan.rect.w !== v.width || plan.rect.h !== v.height) vf.push(`crop=${plan.rect.w}:${plan.rect.h}:${plan.rect.x}:${plan.rect.y}`)
   if (plan.decW !== plan.rect.w || plan.decH !== plan.rect.h) vf.push(`scale=${plan.decW}:${plan.decH}:flags=bicubic`)
   decodeBase[vfIndex] = [...vf, decodeBase[vfIndex]].join(',')
   const decodeArgs = decodeBase
-  const encodeArgs = renderEncodeArgs({ src: src.path, out, inSec: req.inSec + src.startTimeSec, durSec: dur, w: outW, h: outH, fps, enc, includeAudio: req.includeAudio && !!src.audio, inPixFmt: outFmt })
+  const encodeArgs = renderEncodeArgs({ src: src.path, out, inSec: req.inSec, durSec: dur, w: outW, h: outH, fps, enc, includeAudio: req.includeAudio && !!src.audio, inPixFmt: outFmt })
 
   const spec: RenderSpec = {
     srcW: v.width,
@@ -263,11 +284,35 @@ async function renderPipeline(req: ExportRequest, src: MediaInfo, enc: Parameter
     }
     if (!win.isDestroyed()) win.destroy()
   }
-  ctx.onCancel(cleanup)
+
+  // Anything that ends the export early (cancel, a tool dying, the renderer crashing) goes through fail(), which
+  // wakes every wait below. Without it a dead encoder never drains and the export would hang.
+  let failure: Error | null = null
+  let finishing = false
+  const onFail = new Set<(e: Error) => void>()
+  const fail = (e: Error) => {
+    if (failure) return
+    failure = e
+    for (const f of [...onFail]) f(e)
+  }
+  ctx.onCancel(() => {
+    fail(new Error('Cancelled'))
+    cleanup()
+  })
+  // writes to a dead encoder raise EPIPE/EOF here; unhandled it would crash the main process. The reason is
+  // reported from 'close', once its stderr is complete.
+  encoder.stdin!.on('error', (e) => log(`render: encoder input closed (${e.message})`))
+  encoder.on('error', (e) => fail(new Error('Encoder could not start: ' + e.message)))
+  decoder.on('error', (e) => fail(new Error('Decoder could not start: ' + e.message)))
+  const encoderClosed = new Promise<number | null>((res) => encoder.on('close', (c) => res(c)))
+  encoder.on('close', (code) => {
+    if (!finishing) fail(new Error('Encoder failed: ' + (lastLines(encErr.join(''), 30) || `exited with code ${code}`)))
+  })
+  win.webContents.on('render-process-gone', (_e, d) => fail(new Error(`The export renderer stopped (${d.reason})`)))
 
   try {
     log('render: waiting for renderer ready')
-    await sendAndWait(port1, { type: 'init', spec }, 'ready', 15000)
+    await Promise.race([sendAndWait(port1, { type: 'init', spec }, 'ready', 15000), new Promise<never>((_, rej) => onFail.add(rej))])
     log(`render: renderer ready; decode ${plan.rect.w}x${plan.rect.h}+${plan.rect.x}+${plan.rect.y} at ${plan.decW}x${plan.decH} -> ${outW}x${outH}; frames ${inFmt} in, ${outFmt} out`)
     const frameBytes = rawFrameBytes(inFmt, plan.decW, plan.decH)
     const outBytes = rawFrameBytes(outFmt, outW, outH)
@@ -301,11 +346,13 @@ async function renderPipeline(req: ExportRequest, src: MediaInfo, enc: Parameter
       decoderExit = code
       wake?.()
     })
-    const encoderClosed = new Promise<number | null>((res) => encoder.on('close', (c) => res(c)))
-
     // Keep frames in flight so copying into the renderer, rendering and the GPU readback of earlier frames overlap.
     const MAX_IN_FLIGHT = 3
     const renderer = new FramePipe(port1)
+    onFail.add((e) => {
+      renderer.failAll(e)
+      wake?.()
+    })
     const inFlight: Promise<Msg>[] = []
     let sent = 0
     const t0 = Date.now()
@@ -320,7 +367,18 @@ async function renderPipeline(req: ExportRequest, src: MediaInfo, enc: Parameter
       if (data.byteLength !== outBytes) throw new Error('Renderer returned a frame of the wrong size')
       const b = Date.now()
       const ok = encoder.stdin!.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength))
-      if (!ok) await new Promise<void>((r) => encoder.stdin!.once('drain', () => r()))
+      if (!ok && !failure) {
+        await new Promise<void>((r) => {
+          const done = () => {
+            encoder.stdin!.off('drain', done)
+            onFail.delete(done)
+            r()
+          }
+          encoder.stdin!.once('drain', done)
+          onFail.add(done)
+        })
+      }
+      if (failure) throw failure
       waitEncode += Date.now() - b
       index++
       ctx.progress(Math.min(0.98, index / totalFrames), `Rendering frame ${index}/${totalFrames}`)
@@ -328,6 +386,7 @@ async function renderPipeline(req: ExportRequest, src: MediaInfo, enc: Parameter
     try {
       while (true) {
         if (ctx.signal.aborted) throw new Error('Cancelled')
+        if (failure) throw failure
         if (!frames.length) {
           if (decoderDone) break
           const a = Date.now()
@@ -355,11 +414,14 @@ async function renderPipeline(req: ExportRequest, src: MediaInfo, enc: Parameter
     log(`render: ${index} frames in ${secs.toFixed(1)} s (${(index / Math.max(secs, 1e-3)).toFixed(1)} fps); waited decode ${waitDecode} ms, render ${waitRender} ms, encode ${waitEncode} ms`)
     if (decoderExit !== 0 && decoderExit !== null) throw new Error('Decoder failed: ' + lastLines(decErr.join(''), 20))
     if (index === 0) throw new Error('No frames decoded in the selected range')
+    finishing = true
     encoder.stdin!.end()
     const code = await encoderClosed
     if (code !== 0) throw new Error('Encoder failed: ' + lastLines(encErr.join(''), 30))
   } finally {
     cleanup()
+    // the caller deletes the partial file on failure; Windows refuses while the encoder still has it open
+    await Promise.race([encoderClosed, new Promise((r) => setTimeout(r, 5000))])
   }
   return { decodeArgs, encodeArgs }
 }
@@ -401,11 +463,7 @@ class FramePipe {
     if (!d || typeof d !== 'object') return // never crash the main process on an unexpected message
     if (d.type === 'error') {
       // the renderer handles frames in order, so an error belongs to the oldest pending frame; fail them all
-      for (const p of this.pending.values()) {
-        clearTimeout(p.timer)
-        p.reject(new Error(String(d.message)))
-      }
-      this.pending.clear()
+      this.failAll(new Error(String(d.message)))
     } else if (d.type === 'frame') {
       const p = this.pending.get(d.index as number)
       if (!p) return
@@ -417,6 +475,15 @@ class FramePipe {
 
   constructor(private port: MessagePortMain) {
     port.on('message', this.onMsg)
+  }
+
+  /** Reject everything outstanding (cancelled, or a tool died) instead of waiting for replies that won't come. */
+  failAll(e: Error) {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer)
+      p.reject(e)
+    }
+    this.pending.clear()
   }
 
   render(index: number, t: number, data: Uint8Array): Promise<Msg> {
@@ -462,6 +529,7 @@ function sendAndWait(port: MessagePortMain, msg: Msg, expect: string, timeoutMs:
 }
 
 export async function exportSnapshot(req: SnapshotRequest): Promise<ExportResult> {
+  assertBoxLimit(req)
   const src = getRecording(req.recordingId)
   const { out, manifest } = resolveOutput(req.outputDir, req.fileStem, '.png')
   assertNotSource(out, src.path)
@@ -472,7 +540,7 @@ export async function exportSnapshot(req: SnapshotRequest): Promise<ExportResult
     if (req.view.mode !== 'normal') {
       const mode = req.view.mode
       ops.push({ type: 'dewarp', mode, calibration: { ...(req.calib ?? {}) }, view: mode === 'ptz' ? req.view.ptz : mode === 'quad' ? req.view.quad : req.view.pano })
-    } else if (req.view.normal.zoom !== 1) {
+    } else if (Math.abs(req.view.normal.zoom - 1) > 1e-6 || req.view.normal.centerX !== 0.5 || req.view.normal.centerY !== 0.5) {
       ops.push({ type: 'digital_zoom', view: { ...req.view.normal } })
     }
     const red = req.redactions.filter((r) => r.enabled && r.keyframes.length)

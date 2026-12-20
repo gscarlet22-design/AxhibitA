@@ -108,10 +108,9 @@ export async function takeSnapshot() {
   if (!dir) return
   try {
     const per = perFor(rec.id)
-    const view = per.fisheye ? player.effectiveView(rec.id, player.currentMediaTime()) : { ...per.view, mode: 'normal' as const }
-    const [w, h] = view.mode === 'normal' ? normalOutSize(rec.video.width, rec.video.height, view.normal.zoom) : [1920, 1080]
-    const png = await player.snapshot(rec, w, h)
-    const t = player.currentMediaTime()
+    const { width, height } = rec.video
+    // the manifest records the time and view the picture actually shows
+    const { png, w, h, tSec: t, view } = await player.snapshot(rec, (v) => (v.mode === 'normal' ? normalOutSize(width, height, v.normal.zoom) : [1920, 1080]))
     const d = wallClockAt(rec.wallClockStart, t)
     const stem = `${rec.cameraName ?? 'snapshot'} ${d ? formatWallClock(d).replace(/:/g, '-') : formatElapsed(t).replace(/:/g, '-')}`
     const res = await window.axhibit.exportSnapshot({

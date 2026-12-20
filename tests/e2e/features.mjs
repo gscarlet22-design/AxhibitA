@@ -36,6 +36,12 @@ execFileSync(FFMPEG, [
   '-filter_complex', "[0][1]overlay=x='400+600*min(t\\,3)':y='800+200*min(t\\,3)':eval=frame,format=yuv420p",
   '-c:v', 'mpeg4', '-q:v', '2', '-g', '15', join(signedDir, MOVER)
 ])
+// container that starts at 3 s: black for media 0-5 s, then white (exports must not count the start offset twice)
+const OFFSET = 'offset-start.mkv'
+execFileSync(FFMPEG, [
+  '-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=1280x720:r=10:d=5', '-f', 'lavfi', '-i', 'color=white:s=1280x720:r=10:d=5',
+  '-filter_complex', '[0][1]concat=n=2,format=yuv420p', '-c:v', 'mpeg4', '-q:v', '2', '-g', '10', '-output_ts_offset', '3', join(signedDir, OFFSET)
+])
 const squareCenter = (t) => ({ x: 500 + 600 * Math.min(t, 3), y: 900 + 200 * Math.min(t, 3) })
 const results = []
 const check = (name, ok, info = '') => { results.push([ok ? 'PASS' : 'FAIL', name, info]); console.log(ok ? 'PASS' : 'FAIL', name, info) }
@@ -353,6 +359,28 @@ if (ox.kind === 'done') {
   check('"everything but the boxes" keeps the box clear and hides the rest', red > 0.9 * 100 * 100 && outsideLuma < 30 && op?.mode === 'outside' && op?.outsideStyle === 'solid', `red px ${red}, outside luma ${outsideLuma.toFixed(0)}, manifest ${JSON.stringify(op && { mode: op.mode, outsideStyle: op.outsideStyle })}`)
 } else check('outside-redaction export finished', false, ox.message ?? '')
 
+// 3c. failure modes: exports must end cleanly and never claim a redaction they didn't apply
+const plain = (recordingId, o) => ({ recordingId, inSec: 0, outSec: 1, trimMode: 'exact', view: { kind: 'original' }, outW: 1920, outH: 1080, redactions: [], redactOutside: null, overlay: { timestamp: false, cameraName: false, customText: null }, includeAudio: false, outputDir: exportDir, fileStem: 'robust', notes: null, ...o })
+const gridBoxes = (n) => Array.from({ length: n }, (_, i) => ({ id: 'm' + i, style: 'solid', enabled: true, range: 'all', keyframes: [{ tSec: 0, value: { x: 60 + (i % 10) * 370, y: 60 + Math.floor(i / 10) * 280, w: 160, h: 160 } }] }))
+const many = await runJob('exportClip', plain(mover, { redactions: gridBoxes(64), fileStem: 'many-boxes' }))
+const missed = many.kind === 'done' ? gridBoxes(64).filter((b) => { const v = b.keyframes[0].value; return lumaAt(many.result.outputPath, '0.3', v.x + 80, v.y + 80) > 40 }).length : -1
+check('all 64 allowed boxes are redacted in the export', missed === 0, many.message ?? `${missed} left visible`)
+const tooMany = await runJob('exportClip', plain(mover, { redactions: gridBoxes(65), fileStem: 'too-many' }))
+check('more boxes than can be drawn is refused, not silently skipped', tooMany.kind === 'error' && /at most 64/.test(tooMany.message) && !readdirSync(exportDir).some((f) => f.startsWith('too-many')), tooMany.message)
+const big = await runJob('exportClip', plain(mover, { outW: 5120, outH: 2880, fileStem: 'wider-than-4096' }))
+check('frames wider than H.264 hardware allows still export', big.kind === 'done', big.message ?? '')
+const offs = await runJob('exportClip', plain(await recId(OFFSET), { inSec: 3, outSec: 4, outW: 1280, outH: 720, fileStem: 'offset' }))
+check('a recording with a start offset exports the right moment', offs.kind === 'done' && lumaAt(offs.result.outputPath, '0.2', 1200, 600) < 40, offs.message ?? '')
+const cancelMs = await win.evaluate(async (req) => {
+  const jobId = await window.axhibit.exportClip(req)
+  await new Promise((r) => setTimeout(r, 2500))
+  const t0 = performance.now()
+  const done = new Promise((r) => { const off = window.axhibit.onJobEvent((e) => { if (e.jobId === jobId && e.kind !== 'progress') { off(); r(e.kind) } }) })
+  await window.axhibit.cancelJob(jobId)
+  return (await done) === 'error' ? Math.round(performance.now() - t0) : -1
+}, plain(fish, { outSec: 40, outW: 2880, outH: 2880, fileStem: 'cancelled' }))
+check('cancelling an export is quick and leaves no files', cancelMs >= 0 && cancelMs < 6000 && !readdirSync(exportDir).some((f) => f.startsWith('cancelled')), `${cancelMs} ms`)
+
 // 4. fast trim keeps original bytes per frame (stream copy)
 const fast = await runJob('exportClip', {
   recordingId: fish, inSec: 10, outSec: 14, trimMode: 'fast', view: { kind: 'original' }, outW: 2880, outH: 2880, redactions: [],
@@ -376,6 +404,23 @@ for (const [key, mode] of [['3', 'pano'], ['4', 'dualpano'], ['5', 'quad'], ['2'
   const m = await win.evaluate((id) => window.__axhibitStore.getState().per[id]?.view.mode, fish)
   check(`dewarp mode ${mode} selectable`, m === mode, m)
 }
+// a followed view path must not deaden the PTZ controls: dragging takes over from what's on screen, K resumes
+const ptzDrag = await (async () => {
+  const shown = () => win.evaluate((id) => window.__axhibitPlayer.effectiveView(id, window.__axhibitPlayer.currentMediaTime()).ptz, fish)
+  const saved = await win.evaluate((id) => { const p = window.__axhibitStore.getState().per[id]; const ptz = p.view.ptz; window.__axhibitStore.getState().updatePer(id, (x) => ({ ...x, followPath: true, viewPath: [{ tSec: 0, value: { ...ptz, panDeg: 20 } }, { tSec: 20, value: { ...ptz, panDeg: 60 } }] })); window.__axhibitPlayer.seek(10); return ptz }, fish)
+  await win.waitForTimeout(700)
+  const before = await shown()
+  const b = await win.locator('canvas').first().boundingBox()
+  await win.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await win.mouse.down()
+  await win.mouse.move(b.x + b.width / 2 - 150, b.y + b.height / 2, { steps: 5 }); await win.mouse.up()
+  const after = await shown()
+  await win.keyboard.press('k')
+  const st = await win.evaluate((id) => { const p = window.__axhibitStore.getState().per[id]; return { n: p.viewPath.length, follow: p.followPath, mid: p.viewPath[1].value.panDeg } }, fish)
+  await win.evaluate(({ id, ptz }) => window.__axhibitStore.getState().updatePer(id, (x) => ({ ...x, viewPath: [], view: { ...x.view, ptz } })), { id: fish, ptz: saved })
+  return { before: before.panDeg, after: after.panDeg, ...st }
+})()
+check('dragging works while a PTZ path is followed, and K keyframes what is shown', Math.abs(ptzDrag.after - ptzDrag.before) > 5 && ptzDrag.n === 3 && ptzDrag.follow && Math.abs(ptzDrag.mid - ptzDrag.after) < 0.01, JSON.stringify(ptzDrag))
+
 // current PTZ view with pixelate redaction + custom overlay (what the Export dialog sends)
 const ptz = await win.evaluate(async ({ id, dir }) => {
   const st = window.__axhibitStore.getState()

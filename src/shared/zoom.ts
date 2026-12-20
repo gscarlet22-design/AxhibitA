@@ -132,3 +132,23 @@ export function maxUpscale(path: ZoomPath, outH: number, times: number[], srcW: 
   }
   return m
 }
+
+/** The part of the frame visible in the raw view (letterbox borders excluded), in source px. */
+export function visibleRegion(n: NormalState, srcW: number, srcH: number, screen: { w: number; h: number }): Box {
+  const scale = Math.min(screen.w / srcW, screen.h / srcH) * n.zoom
+  const w = Math.min(srcW, screen.w / scale)
+  const h = Math.min(srcH, screen.h / scale)
+  const cx = Math.max(w / 2, Math.min(srcW - w / 2, n.centerX * srcW))
+  const cy = Math.max(h / 2, Math.min(srcH - h / 2, n.centerY * srcH))
+  return { x: cx - w / 2, y: cy - h / 2, w, h }
+}
+
+/**
+ * The on-screen raw view re-expressed for an output of another size: the same visible region, filling the
+ * output. Zoom is relative to the whole frame fitted in the output (1 = whole frame).
+ */
+export function fitVisible(n: NormalState, srcW: number, srcH: number, screen: { w: number; h: number }, outW: number, outH: number): NormalState {
+  const r = visibleRegion(n, srcW, srcH, screen)
+  const fit = Math.min(outW / srcW, outH / srcH)
+  return { zoom: Math.min(outW / r.w, outH / r.h) / fit, centerX: (r.x + r.w / 2) / srcW, centerY: (r.y + r.h / 2) / srcH }
+}

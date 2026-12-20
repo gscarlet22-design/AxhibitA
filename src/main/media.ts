@@ -113,7 +113,7 @@ export function thumbnail(id: string): Promise<string | null> {
       thumbActive++
       const tmp = out.replace(/\.jpg$/, `.part-${Date.now()}.jpg`)
       try {
-        await runCapture(ffmpegPath(), thumbnailArgs(r.path, tmp, thumbnailTime(r.durationSec, r.startTimeSec)))
+        await runCapture(ffmpegPath(), thumbnailArgs(r.path, tmp, thumbnailTime(r.durationSec)))
         await rename(tmp, out)
       } catch (err) {
         await rm(tmp, { force: true })
